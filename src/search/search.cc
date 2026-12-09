@@ -2,6 +2,7 @@
 #include "mirage/kernel/customized.h"
 #include "mirage/kernel/device_memory_manager.h"
 #include "mirage/search/abstract_expr/abstract_expr_eval.h"
+#include "mirage/search/checkpoint.h"
 #include "mirage/search/dim_strategy.h"
 #include "mirage/search/op_utils.h"
 #include "mirage/search/symbolic_graph/op_args.h"
@@ -542,10 +543,11 @@ bool KernelGraphGenerator::verify(kernel::Graph &g) {
     };
 
     auto save_graph = [&]() {
-#if !defined(MIRAGE_FINGERPRINT_USE_CPU) || defined(MIRAGE_USE_FORMAL_VERIFIER)
-#pragma omp critical
-#endif
-      { generated_graphs.push_back(json(g)); }
+#pragma omp critical(mirage_save_search_candidate)
+      {
+        generated_graphs.push_back(json(g));
+        save_results(/*complete=*/false);
+      }
     };
 
     OutputMatch match = verifier->verify(g);
@@ -561,9 +563,11 @@ bool KernelGraphGenerator::verify(kernel::Graph &g) {
   return false;
 }
 
-void KernelGraphGenerator::save_results() const {
-  std::ofstream ofs(checkpoint_filename);
-  ofs << json(generated_graphs);
+void KernelGraphGenerator::save_results(bool complete) const {
+  if (!write_search_checkpoint(
+          checkpoint_filename, json(generated_graphs), complete)) {
+    fprintf(stderr, "Could not save Mirage checkpoint: %s\n", checkpoint_filename);
+  }
 }
 
 double KernelGraphGenerator::get_elapsed_time_in_sec() const {

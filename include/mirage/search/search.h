@@ -90,7 +90,7 @@ private:
   bool check_abstract_expr(std::shared_ptr<AbstractExpr const> expr,
                            TensorDimConstraints const &constraints = {});
 
-  void save_results() const;
+  void save_results(bool complete = true) const;
   double get_elapsed_time_in_sec() const;
   void show_statistics() const;
 };

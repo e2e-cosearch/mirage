@@ -25,7 +25,9 @@ int cython_search(mirage::kernel::Graph const *input_graph,
                   char const *filename,
                   bool verbose,
                   char const *default_config,
-                  bool is_formal_verified) {
+                  bool is_formal_verified,
+                  int max_num_kernel_graph_op,
+                  int max_num_threadblock_graph_op) {
   if (filename) {
     std::ifstream generated_graphs_file(filename, std::ifstream::binary);
     if (generated_graphs_file) {
@@ -54,6 +56,12 @@ int cython_search(mirage::kernel::Graph const *input_graph,
     }
     if (is_formal_verified) {
       config.verifier_type = search::VerifierType::FORMAL_VERIFIER;
+    }
+    if (max_num_kernel_graph_op > 0) {
+      config.max_num_kernel_graph_op = max_num_kernel_graph_op;
+    }
+    if (max_num_threadblock_graph_op > 0) {
+      config.max_num_threadblock_graph_op = max_num_threadblock_graph_op;
     }
     // Customized imaps
     if (imap_to_explore.size() > 0) {
