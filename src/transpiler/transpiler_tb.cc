@@ -665,7 +665,7 @@ CustomOPTranspileResult
       string mma_atom_str;
       std::tuple<int, int, int> mma_atom_mnk;
       int mma_atom_num_threads;
-      if (GPU_CC::A100 <= config.target_cc && config.target_cc < GPU_CC::H100) {
+      if (GPU_CC::uses_warp_mma(config.target_cc)) {
         if (k <= 8) {
           // mma_atom_str = input0.data_type == type::DT_FLOAT16
           //                    ? "SM80_16x8x8_F16F16F16F16_TN"
@@ -747,7 +747,8 @@ CustomOPTranspileResult
       }
 
       bool is_ldmatrix_avail = config.target_cc >= GPU_CC::T4;
-      bool is_stmatrix_avail = config.target_cc >= GPU_CC::H100;
+      // The warp-MMA runtime implements universal R->S copies, not STMATRIX.
+      bool is_stmatrix_avail = false;
 
       int num_exps_before_store = std::count_if(
           node.ops.begin(), node.ops.end(), [](auto &op_and_meta) {

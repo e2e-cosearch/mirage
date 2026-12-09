@@ -203,6 +203,16 @@ static constexpr int T4 = 75;
 static constexpr int A100 = 80;
 static constexpr int H100 = 90;
 static constexpr int B200 = 100;
+static constexpr int SM120 = 120;
+
+// SM120 uses warp-level MMA, not Hopper WGMMA or SM100's tcgen05 MMA.
+inline constexpr bool uses_warp_mma(int cc) {
+  return (cc >= A100 && cc < H100) || cc == SM120;
+}
+
+inline constexpr bool uses_tma_backend(int cc) {
+  return cc == H100 || cc == B200;
+}
 } // namespace GPU_CC
 
 // A handy iterator class for combining two iterators

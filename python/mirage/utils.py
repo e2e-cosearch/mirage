@@ -18,6 +18,9 @@ def get_shared_memory_capacity(target_cc):
     elif target_cc == 100:
         # B200 GPUs
         return 227 * 1024
+    elif target_cc == 120:
+        # Blackwell workstation/GeForce GPUs: opt-in per-block limit.
+        return 99 * 1024
     else:
         assert False, "Unsupported compute capacity: {}".format(target_cc)
 

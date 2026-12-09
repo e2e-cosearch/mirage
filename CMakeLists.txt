@@ -26,6 +26,9 @@ set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} ${CMAKE_CURRENT_LIST_DIR}/cmake)
 #add_subdirectory(deps/cutlass)
 
 set(CMAKE_CUDA_ARCHITECTURES "75;80;86;89;90")
+if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL "12.8")
+  list(APPEND CMAKE_CUDA_ARCHITECTURES 120)
+endif()
 #set(CUTLASS_NVCC_ARCHS "80;86")
 
 file(GLOB_RECURSE MIRAGE_SRCS
@@ -177,7 +180,7 @@ endif()
 include_directories(${FORMAL_VERIFIER_LIB})
 list(APPEND MIRAGE_LINK_LIBS ${FORMAL_VERIFIER_LIBRARIES})
 
-set_target_properties(mirage_runtime PROPERTIES CUDA_ARCHITECTURES "75;80;86;89;90")
+set_target_properties(mirage_runtime PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 
 target_compile_features(mirage_runtime PUBLIC cxx_std_17)
 

@@ -164,6 +164,10 @@ def get_cc_cmd(
             "-arch=sm_100a",
             "-gencode=arch=compute_100a,code=sm_100a",
         ] + (["-DMIRAGE_ENABLE_PROFILER"] if profiling else [])
+    elif target == 120:
+        specific_cmd = [
+            "-arch=sm_120",
+        ] + (["-DMIRAGE_ENABLE_PROFILER"] if profiling else [])
     else:
         specific_cmd = [
             "-arch=native",
@@ -603,7 +607,9 @@ class KNGraph:
                 torch.cuda.get_device_properties(0).major * 10
                 + torch.cuda.get_device_properties(0).minor
             )
-            if target_cc >= 90:
+            if target_cc in (90, 100):
+                # Only these backends generate warp-specialized TMA kernels.
+                # SM120 uses the ordinary warp-MMA backend and its blockdims.
                 pipeline_stages_list = [2, 3, 4]
                 num_warp_groups_list = [2, 3, 4]
                 for idx, g in enumerate(all_graphs):

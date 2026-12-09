@@ -430,8 +430,9 @@ void Transpiler::resolve_tensor_layout() {
             int num_dims = input0.num_dims;
             assert(num_dims >= 2);
             // Loading
-            if (this->config.target_cc >= GPU_CC::T4 &&
-                this->config.target_cc < GPU_CC::H100) {
+            if ((this->config.target_cc >= GPU_CC::T4 &&
+                 this->config.target_cc < GPU_CC::H100) ||
+                this->config.target_cc == GPU_CC::SM120) {
               // Leverage ldmatrix copying on T4+
               for (tb::STensor const &input : {input0, input1}) {
                 // If both dims are not the innermost one, cannot use ldmatrix

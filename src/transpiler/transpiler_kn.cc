@@ -663,7 +663,8 @@ TranspileResult Transpiler::transpile_ugraph() {
         profiler_buf_size += result.profiler_buf_size;
 
         // Checkings against grid dim and block dim
-        if (config.target_cc <= GPU_CC::B200) {
+        if (config.target_cc <= GPU_CC::B200 ||
+            config.target_cc == GPU_CC::SM120) {
           // According to
           // https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#features-and-technical-specifications,
           // all GPUs up to H100 have the same restriction
@@ -707,7 +708,7 @@ TranspileResult Transpiler::transpile_ugraph() {
         // TODO (zy): Support 1sm_mma
         bool use_2sm_mma = true;
         // get tma params;
-        if (config.target_cc >= GPU_CC::H100) {
+        if (GPU_CC::uses_tma_backend(config.target_cc)) {
           // for inputs that needs tma async copy, init the TMAs
           std::string tmas;
           std::string tma_tmps;

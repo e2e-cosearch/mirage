@@ -40,6 +40,31 @@ Just try to import mirage in Python. If there is no output, then Mirage and all 
 python -c 'import mirage'
 ```
 
+### SM120 CUDA backend
+
+Source builds with CUDA 12.8 or newer include native SM120 code for Blackwell
+workstation and GeForce GPUs. The ordinary `KNGraph` CUDA backend uses the
+existing warp-level MMA and `cp.async` implementation on SM120, with a 99 KiB
+per-block shared-memory limit. Custom kernels are compiled with `-arch=sm_120`.
+The search rules are unchanged; Hopper/SM100 warp-group tuning is only used
+by those backends. This port does not add MPK or FP8/FP4 kernel support.
+
+For comparisons, identify this checkout as **Mirage 0.2.4 with the SM120
+warp-MMA port**, and record the patch, CUDA version, dtype, and search settings.
+It is not an SM120-specific performance-tuned backend.
+
+The tested reduction path is `forloop_accum(..., "sum")`, which the searcher
+uses. The existing standalone `TBGraph.reduction()` sum operation is still
+missing from graph reconstruction and can crash during code generation; this
+port does not fix that separate limitation.
+
+Run the GPU checks, including FP16/BF16 matmul, fused activation/reduction, and
+an uncached search/compile/profile/execute cycle, with:
+
+```bash
+python -m unittest discover -s tests/python -p test_sm120_cuda.py -v
+```
+
 ## Build Standalone C++ library
 If you want to build standalone c++ library, you can follow the steps below.
 Given that MIRAGE_ROOT points to top-level mirage project folder.
