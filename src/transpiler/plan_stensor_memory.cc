@@ -403,8 +403,17 @@ TBMemoryPlan Transpiler::get_threadblock_memory_plan(tb::Graph const &tb_graph,
         size_t phy_size = get_phy_size(output_tensor);
         int earlist_free_time =
             find_earlist_free_time(output_tensor.guid, tb_sched.loop_nodes, T);
-        assert(earlist_free_time != -1 &&
-               "An intermediate tensor produced in the for loop is never used");
+        // Multi-output ops (notably reduction_max) can have an unused
+        // auxiliary result. The producer still writes it, so allocate through
+        // the next barrier instead of emitting a FREE event at time -1.
+        if (earlist_free_time == -1) {
+          int end = i + 1;
+          while (end < (int)tb_sched.loop_nodes.size() &&
+                 tb_sched.loop_nodes[end].type != tb_sched_node_t::SYNCTHREADS) {
+            ++end;
+          }
+          earlist_free_time = T + end;
+        }
         // in hopper the doubule buffer needs to be continously allocated
         if (!(last_op->op_type == type::TB_INPUT_OP &&
               last_op_meta.is_pipelined_input)) {
@@ -427,9 +436,14 @@ TBMemoryPlan Transpiler::get_threadblock_memory_plan(tb::Graph const &tb_graph,
       size_t phy_size = get_phy_size(output_tensor);
       int earlist_free_time = find_earlist_free_time(
           output_tensor.guid, tb_sched.post_loop_nodes, 2 * T);
-      assert(
-          earlist_free_time != -1 &&
-          "An intermediate tensor produced after the for loop is never used");
+      if (earlist_free_time == -1) {
+        int end = i + 1;
+        while (end < (int)tb_sched.post_loop_nodes.size() &&
+               tb_sched.post_loop_nodes[end].type != tb_sched_node_t::SYNCTHREADS) {
+          ++end;
+        }
+        earlist_free_time = 2 * T + end;
+      }
       tensor_decls.push_back(
           {output_tensor.guid, phy_size, i + 2 * T, earlist_free_time});
     }
