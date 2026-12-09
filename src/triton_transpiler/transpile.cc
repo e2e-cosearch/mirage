@@ -14,13 +14,14 @@
  */
 #include "mirage/triton_transpiler/transpile.h"
 #include "mirage/kernel/graph.h"
+#include "mirage/kernel/reduction.h"
 #include "mirage/threadblock/element_unary.h"
 #include "mirage/threadblock/graph.h"
 #include "mirage/transpiler/utils.h"
 
-#define BLOCK_SIZE_X 128
-#define BLOCK_SIZE_Y 1
-#define CEIL_DIV(a, b) (((a) + (b)-1) / (b))
+#include <algorithm>
+#include <stdexcept>
+#include <unordered_set>
 
 namespace mirage {
 namespace triton_transpiler {
@@ -32,10 +33,9 @@ using mirage::transpiler::fmt;
 int TritonTranspiler::kernel_idx_counter = 0;
 
 template <typename DT>
-DT get_tensor_in_new_graph(std::unordered_map<size_t, DT> mapping,
+DT get_tensor_in_new_graph(std::unordered_map<size_t, DT> const &mapping,
                            DT const &tensor_in_old_graph) {
-  assert(mapping.find(tensor_in_old_graph.guid) != mapping.end());
-  return mapping[tensor_in_old_graph.guid];
+  return mapping.at(tensor_in_old_graph.guid);
 }
 
 TritonTranspiler::TritonTranspiler(kernel::Graph const *_graph,
@@ -116,12 +116,16 @@ TritonTranspiler::TritonTranspiler(kernel::Graph const *_graph,
       case KN_REDUCTION_0_OP:
       case KN_REDUCTION_1_OP:
       case KN_REDUCTION_2_OP: {
-        assert(false && "To be implemented");
+        auto const *reduction = static_cast<kernel::KNReductionOp const *>(op);
+        dtensor_mapping[op->output_tensors[0].guid] =
+            g->reduction(dtensor_inputs[0],
+                         reduction->reduction_dim_idx,
+                         reduction->reduction_dim_size);
         break;
       }
       case KN_RMS_NORM_OP: {
-        assert(false && "To be implemented");
-        break;
+        throw std::runtime_error(
+            fmt("Unsupported Triton kernel operator $", op->op_type));
       }
 
       case KN_CUSTOMIZED_OP: {
@@ -204,6 +208,44 @@ TritonTranspiler::TritonTranspiler(kernel::Graph const *_graph,
               stensor_mapping[bop->output_tensors[0].guid] = st;
               break;
             }
+            case TB_REDUCTION_0_OP:
+            case TB_REDUCTION_1_OP:
+            case TB_REDUCTION_2_OP: {
+              stensor_mapping[bop->output_tensors[0].guid] = tbg->reduction(
+                  stensor_inputs[0], bop->op_type - TB_REDUCTION_0_OP);
+              break;
+            }
+            case TB_REDUCTION_0_TO_DIMX_OP:
+            case TB_REDUCTION_1_TO_DIMX_OP:
+            case TB_REDUCTION_2_TO_DIMX_OP: {
+              stensor_mapping[bop->output_tensors[0].guid] =
+                  tbg->reduction_to_dimx(stensor_inputs[0],
+                                         bop->op_type -
+                                             TB_REDUCTION_0_TO_DIMX_OP);
+              break;
+            }
+            case TB_REDUCTION_0_MAX_OP:
+            case TB_REDUCTION_1_MAX_OP:
+            case TB_REDUCTION_2_MAX_OP: {
+              if (tbg->forloop_range != 1) {
+                throw std::runtime_error(
+                    "Triton threadblock running maximum is unsupported");
+              }
+              auto result = tbg->reduction_max(
+                  stensor_inputs[0], bop->op_type - TB_REDUCTION_0_MAX_OP);
+              stensor_mapping[bop->output_tensors[0].guid] = result[0];
+              // The second output is state for online rescaling across
+              // iterations.
+              for (auto const *consumer : customized_op->bgraph.operators) {
+                for (auto const &t : consumer->input_tensors) {
+                  if (t.guid == bop->output_tensors[1].guid) {
+                    throw std::runtime_error(
+                        "Triton maximum-difference output is unsupported");
+                  }
+                }
+              }
+              break;
+            }
             case TB_FORLOOP_ACCUM_NO_RED_OP: {
               assert(stensor_inputs.size() == 1);
               threadblock::STensor st = tbg->forloop_accum(
@@ -222,8 +264,8 @@ TritonTranspiler::TritonTranspiler(kernel::Graph const *_graph,
               break;
             }
             case TB_FORLOOP_ACCUM_RED_LD_MEAN_OP: {
-              assert(false && "To be implemented");
-              break;
+              throw std::runtime_error(
+                  "Unsupported Triton threadblock mean accumulation");
             }
             case TB_FORLOOP_ACCUM_RED_LD_RMS_OP: {
               assert(stensor_inputs.size() == 1);
@@ -253,14 +295,15 @@ TritonTranspiler::TritonTranspiler(kernel::Graph const *_graph,
               threadblock::STensor st = stensor_inputs[0];
               st = tbg->square(st);
               st = tbg->mul_scalar(st, (1.0f / st.dim[st.num_dims - 1]));
-              // st = tbg->reduction(st, st.num_dims - 1);
+              st = tbg->reduction(st, st.num_dims - 1);
               st = tbg->sqrt(st);
               st = tbg->div(stensor_inputs[0], st);
               stensor_mapping[bop->output_tensors[0].guid] = st;
               break;
             }
             default: {
-              assert(false && "Unsupported tb operator");
+              throw std::runtime_error(fmt(
+                  "Unsupported Triton threadblock operator $", bop->op_type));
             }
           }
         }
@@ -273,7 +316,8 @@ TritonTranspiler::TritonTranspiler(kernel::Graph const *_graph,
       }
 
       default:
-        assert(false && "Unsupported operator type");
+        throw std::runtime_error(
+            fmt("Unsupported Triton kernel operator $", op->op_type));
     }
   }
 
@@ -297,94 +341,97 @@ TritonTranspiler::TritonTranspiler(kernel::Graph const *_graph,
   }
 }
 TritonTranspileResult TritonTranspiler::transpile_ugraph() {
+  using namespace mirage::type;
   // Generate header
   CodeKeeper header;
   header.e("import triton");
   header.e("import triton.language as tl");
-  header.e("import triton.ops as ops");
+  header.e("from triton.language.extra.cuda import libdevice");
   header.e("import torch");
-  header.e("import sys");
-  header.e("import os");
-  header.e("sys.path.append(os.environ['KERNELS_PATH'])");
-  header.e("from triton_kernels import *");
+  header.e("from mirage.triton_kernels import matmul, pointwise, reduce_sum, "
+           "threadblock_dot, grouped_sum");
 
-  // Generate execution section
-  CodeKeeper exec;
-  exec.e("if __name__ == \"__main__\":");
-  exec.inc_indent();
-  exec.e("device = torch.device('cuda')");
-
+  CodeKeeper example;
+  example.e("def make_example_tensors():");
+  example.inc_indent();
   CodeKeeper entrance_func;
-  std::vector<std::string> input_tensor_names;
-  std::vector<std::string> middle_tensor_names;
-  std::vector<std::string> middle_tensor_shapes;
-  std::vector<std::string> output_tensor_names;
-
-  using namespace mirage::type;
-  // Initialize input, output tensors and middle tensors
-  for (kn::KNOperator *const op : g->operators) {
-    if (op->op_type == KN_INPUT_OP) {
-      std::string shape;
-      kn::DTensor dtensor = op->output_tensors.at(0);
-      for (int i = 0; i < dtensor.num_dims; i++) {
-        shape += fmt("$,", dtensor.dim[i]);
-      }
-      exec.e("$ = torch.randn(($), dtype=torch.float16).to(device=device)",
-             fmt("dtensor$", dtensor.guid),
-             shape);
-      input_tensor_names.push_back(fmt("dtensor$", dtensor.guid));
-    } else if (op->op_type == KN_OUTPUT_OP) {
-      kn::DTensor dtensor = op->input_tensors.at(0);
-      output_tensor_names.push_back(fmt("dtensor$", dtensor.guid));
-    } else if (op->op_type != KN_OUTPUT_OP) {
-      for (int i = 0; i < (int)(op->output_tensors.size()); i++) {
-        kn::DTensor dtensor = op->output_tensors.at(i);
-        std::string shape;
-        for (int j = 0; j < dtensor.num_dims; j++) {
-          shape += fmt("$,", dtensor.dim[j]);
-        }
-        exec.e("$ = torch.zeros(($), dtype=torch.float16).to(device=device)",
-               fmt("dtensor$", dtensor.guid),
-               shape);
-        middle_tensor_names.push_back(fmt("dtensor$", dtensor.guid));
-        middle_tensor_shapes.push_back(shape);
-      }
+  std::vector<std::string> args, output_names, allocs;
+  std::unordered_map<size_t, std::string> outputs;
+  auto torch_dtype = [](kn::DTensor const &t) -> std::string {
+    switch (t.data_type) {
+      case type::DT_FLOAT16:
+        return "torch.float16";
+      case type::DT_BFLOAT16:
+        return "torch.bfloat16";
+      case type::DT_FLOAT32:
+        return "torch.float32";
+      default:
+        throw std::runtime_error(
+            "Triton backend requires fp16, bf16 or fp32 tensors");
+    }
+  };
+  for (auto const *op : g->operators) {
+    if (op->op_type == type::KN_INPUT_OP) {
+      args.push_back(fmt("dtensor$", op->output_tensors.at(0).guid));
+    } else if (op->op_type == type::KN_OUTPUT_OP) {
+      auto const &t = op->input_tensors.at(0);
+      auto name = fmt("out$", output_names.size());
+      output_names.push_back(name);
+      outputs.emplace(t.guid, name);
+      auto const &strides =
+          static_cast<kn::KNOutputOp const *>(op)->output_strides;
+      std::vector<int> shape(t.dim, t.dim + t.num_dims);
+      allocs.push_back(
+          strides.empty()
+              ? fmt("torch.empty(($,), dtype=$, device=device)",
+                    shape,
+                    torch_dtype(t))
+              : fmt("torch.empty_strided(($,), ($,), dtype=$, device=device)",
+                    shape,
+                    strides,
+                    torch_dtype(t)));
     }
   }
-  // Delete output_tensor names from middle tensor names
-  for (size_t i = 0; i < output_tensor_names.size(); i++) {
-    for (size_t j = 0; j < middle_tensor_names.size(); j++) {
-      if (output_tensor_names[i] == middle_tensor_names[j]) {
-        middle_tensor_names.erase(middle_tensor_names.begin() + j);
-        middle_tensor_shapes.erase(middle_tensor_shapes.begin() + j);
-      }
-    }
-  }
-
-  std::string input_tensor_str;
-  std::string output_tensor_str;
-  for (size_t i = 0; i < input_tensor_names.size(); i++) {
-    input_tensor_str += input_tensor_names[i];
-    if (i != input_tensor_names.size() - 1) {
-      input_tensor_str += ", ";
-    }
-  }
-  for (size_t i = 0; i < output_tensor_names.size(); i++) {
-    output_tensor_str += output_tensor_names[i];
-    if (i != output_tensor_names.size() - 1) {
-      output_tensor_str += ", ";
-    }
-  }
-  entrance_func.e(
-      "def execute_mugraph($, $):", input_tensor_str, output_tensor_str);
+  auto const device = args.at(0) + ".device";
+  auto input_names = args;
+  args.insert(args.end(), output_names.begin(), output_names.end());
+  entrance_func.e("def execute_mugraph($):", args);
   entrance_func.inc_indent();
-  entrance_func.e("device = torch.device('cuda')");
-  for (size_t i = 0; i < middle_tensor_names.size(); i++) {
-    entrance_func.e(
-        "$ = torch.zeros(($), dtype=torch.float16).to(device=device)",
-        middle_tensor_names[i],
-        middle_tensor_shapes[i]);
+  for (auto const *op : g->operators) {
+    for (auto const &tensor : op->output_tensors) {
+      auto name = fmt("dtensor$", tensor.guid);
+      auto dtype = torch_dtype(tensor);
+      std::vector<int> shape(tensor.dim, tensor.dim + tensor.num_dims);
+      if (op->op_type == type::KN_INPUT_OP) {
+        auto const &strides =
+            static_cast<kn::KNInputOp const *>(op)->input_strides;
+        size_t storage = 1;
+        for (int i = 0; i < tensor.num_dims; ++i) {
+          storage += (tensor.dim[i] - 1) * strides[i];
+        }
+        example.e(
+            "$ = torch.randn($, dtype=$, device='cuda').as_strided(($,), ($,))",
+            name,
+            storage,
+            dtype,
+            shape,
+            strides);
+      } else if (outputs.count(tensor.guid)) {
+        entrance_func.e("$ = $", name, outputs.at(tensor.guid));
+      } else if (op->op_type != KN_MATMUL_OP) {
+        entrance_func.e("$ = torch.empty(($,), dtype=$, device=$)",
+                        name,
+                        shape,
+                        dtype,
+                        device);
+      }
+    }
   }
+  example.e("return ($, *allocate_outputs($))", input_names, device);
+  example.dec_indent();
+  example.e("def allocate_outputs(device):");
+  example.inc_indent();
+  example.e("return [$]", allocs);
 
   // Generate custom kernels (only for truly custom operations)
   CodeKeeper custom_kernels;
@@ -404,7 +451,12 @@ TritonTranspileResult TritonTranspiler::transpile_ugraph() {
         for (kn::DTensor const &dtensor :
              Combine(cur_op->output_tensors, cur_op->input_tensors)) {
           std::string tensor_name = fmt("dtensor$", dtensor.guid);
-          tensor_names.push_back(tensor_name);
+          if (std::find(tensor_names.begin(),
+                        tensor_names.end(),
+                        tensor_name) == tensor_names.end()) {
+            tensor_names.push_back(tensor_name);
+            tensor_names.push_back(tensor_name + ".stride()");
+          }
         }
 
         // Generate kernel
@@ -418,144 +470,70 @@ TritonTranspileResult TritonTranspiler::transpile_ugraph() {
                                    bgraph.grid_dim.y,
                                    bgraph.grid_dim.z,
                                    tensor_names);
-        exec.e(new_line);
         entrance_func.e(new_line);
         break;
       }
 
       case KN_MATMUL_OP: {
-        kn::DTensor &input0 = op->input_tensors[0];
-        kn::DTensor &input1 = op->input_tensors[1];
-        kn::DTensor &output = op->output_tensors[0];
-        std::string new_line = fmt("$ = ops.matmul($, $)",
-                                   fmt("dtensor$", output.guid),
-                                   fmt("dtensor$", input0.guid),
-                                   fmt("dtensor$", input1.guid));
-        exec.e(new_line);
-        // if output of this op is in output_tensor_names
-        // we should use .copy_() to copy the result back
-        if (std::find(output_tensor_names.begin(),
-                      output_tensor_names.end(),
-                      fmt("dtensor$", output.guid)) !=
-            output_tensor_names.end()) {
-          entrance_func.e(fmt("$.copy_($)",
-                              fmt("dtensor$", output.guid),
-                              fmt("ops.matmul($, $)",
-                                  fmt("dtensor$", input0.guid),
-                                  fmt("dtensor$", input1.guid))));
+        auto output = op->output_tensors[0].guid;
+        auto call = fmt("matmul(dtensor$, dtensor$)",
+                        op->input_tensors[0].guid,
+                        op->input_tensors[1].guid);
+        if (outputs.count(output)) {
+          entrance_func.e("dtensor$.copy_($)", output, call);
         } else {
-          entrance_func.e(new_line);
+          entrance_func.e("dtensor$ = $", output, call);
         }
         break;
       }
-
       case KN_ADD_OP:
       case KN_MUL_OP:
       case KN_DIV_OP:
-      case KN_POW_OP: {
-        kn::DTensor &input0 = op->input_tensors[0];
-        kn::DTensor &input1 = op->input_tensors[1];
-        kn::DTensor &output = op->output_tensors[0];
-        int M = CEIL_DIV(input0.dim[0], BLOCK_SIZE_Y);
-        int N = CEIL_DIV(input0.dim[1], BLOCK_SIZE_X);
-
-        std::string grid =
-            fmt("($, $)", M, N); // TODO: Currently only support 2D
-        std::string new_line =
-            fmt("elementwise_binary_kernel[$]($, $, $, $, $, $)",
-                grid,
-                fmt("dtensor$", input0.guid),
-                fmt("dtensor$", input1.guid),
-                fmt("dtensor$", output.guid),
-                M,
-                N,
-                op->op_type);
-        exec.e(new_line);
-        entrance_func.e(new_line);
-        break;
-      }
-
+      case KN_POW_OP:
       case KN_EXP_OP:
       case KN_SQRT_OP:
-      case KN_SQUARE_OP: {
-        kn::DTensor &input = op->input_tensors[0];
-        kn::DTensor &output = op->output_tensors[0];
-        int M = CEIL_DIV(input.dim[0], BLOCK_SIZE_Y);
-        int N = CEIL_DIV(input.dim[1], BLOCK_SIZE_X);
-
-        std::string grid =
-            fmt("($, $)", M, N); // TODO: Currently only support 2D
-        std::string new_line = fmt("elementwise_unary_kernel[$]($, $, $, $, $)",
-                                   grid,
-                                   fmt("dtensor$", input.guid),
-                                   fmt("dtensor$", output.guid),
-                                   M,
-                                   N,
-                                   op->op_type);
-        exec.e(new_line);
-        entrance_func.e(new_line);
+      case KN_SQUARE_OP:
+      case KN_SILU_OP:
+      case KN_RELU_OP: {
+        auto inputs = mirage::transpiler::map<kn::DTensor, std::string>(
+            op->input_tensors,
+            [](kn::DTensor const &t) { return fmt("dtensor$", t.guid); });
+        entrance_func.e("pointwise($, dtensor$, $)",
+                        op->op_type,
+                        op->output_tensors[0].guid,
+                        inputs);
         break;
       }
-
-      case KN_RELU_OP:
-      case KN_CLAMP_OP: {
-        // TODO: to be implemented
-        // using triton's clamp operator
-        // relu is a special case of clamp
-        assert(false && "To be implemented");
-        break;
-      }
-
       case KN_REDUCTION_0_OP:
       case KN_REDUCTION_1_OP:
       case KN_REDUCTION_2_OP: {
-        kn::DTensor &input = op->input_tensors[0];
-        kn::DTensor &output = op->output_tensors[0];
-        int dim = op->op_type - KN_REDUCTION_0_OP;
-        int M = CEIL_DIV(input.dim[0], BLOCK_SIZE_Y);
-        int N = CEIL_DIV(input.dim[1], BLOCK_SIZE_X);
-        std::string grid =
-            fmt("($, $)", M, N); // TODO: Currently only support 2D
-        std::string new_line = fmt("reduce_sum_kernel[$]($, $, $, $, $)",
-                                   grid,
-                                   fmt("dtensor$", input.guid),
-                                   fmt("dtensor$", output.guid),
-                                   M,
-                                   N,
-                                   dim);
-        exec.e(new_line);
-        entrance_func.e(new_line);
+        entrance_func.e("reduce_sum(dtensor$, dtensor$, $)",
+                        op->input_tensors[0].guid,
+                        op->output_tensors[0].guid,
+                        op->op_type - KN_REDUCTION_0_OP);
         break;
       }
-      // case KN_MUL_SCALAR_OP:
-      // case KN_SILU_OP:
-      // case KN_SIGMOID_OP:
-      // case KN_LOG_OP:
-      // case KN_RMS_NORM_OP:
-      // case KN_CONCAT_FIRST_OP_ID:
-      // case KN_CONCAT_0_OP:
-      // case KN_CONCAT_1_OP:
-      // case KN_CONCAT_2_OP:
-      // case KN_CONCAT_LAST_OP_ID:
-      // case KN_SPLIT_FIRST_OP_ID:
-      // case KN_SPLIT_0_OP:
-      // case KN_SPLIT_1_OP:
-      // case KN_SPLIT_2_OP:
-      // case KN_SPLIT_LAST_OP_ID:
-      // case KN_ALLREDUCE_OP:
-      default: {
-        assert(false && "To be implemented");
-        break;
-      }
+      default:
+        throw std::runtime_error(
+            fmt("Unsupported Triton kernel operator $", op->op_type));
     }
   }
 
-  // Combine all sections
-  std::string code = fmt("$\n$\n$\n$",
+  for (size_t i = 0; i < mugraph_output_tensors.size(); ++i) {
+    auto const &t = mugraph_output_tensors[i];
+    if (t.owner_op->op_type == KN_INPUT_OP ||
+        outputs.at(t.guid) != output_names[i]) {
+      entrance_func.e("$.copy_(dtensor$)", output_names[i], t.guid);
+    }
+  }
+  entrance_func.e("return");
+
+  std::string code = fmt("$\n$\n$\n$\nif __name__ == '__main__':\n  "
+                         "execute_mugraph(*make_example_tensors())\n",
                          header.to_string(),
                          custom_kernels.to_string(),
                          entrance_func.to_string(),
-                         exec.to_string());
+                         example.to_string());
   std::vector<std::vector<int>> output_shapes;
   for (kn::DTensor const &dtensor : this->mugraph_output_tensors) {
     output_shapes.push_back(

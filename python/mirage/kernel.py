@@ -311,13 +311,14 @@ class KNGraph:
         input_tensors = kwargs.get("inputs", [])
         verbose = kwargs.get("verbose", False)
 
-        output_shapes = self._cached_results["output_shapes"]
-        output_tensors = [
-            torch.zeros(
-                shape, dtype=input_tensors[0].dtype, device=input_tensors[0].device
-            )
-            for shape in output_shapes
-        ]
+        allocate = self._cached_results.get("allocate_outputs")
+        if allocate is not None:
+            output_tensors = allocate(input_tensors[0].device)
+        else:
+            output_tensors = [
+                input_tensors[0].new_zeros(shape)
+                for shape in self._cached_results["output_shapes"]
+            ]
         if verbose:
             print("Input tensors:")
             for t in input_tensors:
@@ -712,15 +713,11 @@ class KNGraph:
         elif backend == "triton":
             from .triton_profiler import profile_and_select_best_graph
 
-            MIRAGE_ROOT, INCLUDE_PATH, _ = get_key_paths()
-            os.environ["KERNELS_PATH"] = os.path.join(
-                INCLUDE_PATH, "mirage/triton_transpiler/runtime"
-            )  # for triton
+            major, minor = torch.cuda.get_device_capability()
             best_graph, best_file_path, best_output_shapes = (
                 profile_and_select_best_graph(
                     all_graphs,
-                    target_cc=torch.cuda.get_device_properties(0).major * 10
-                    + torch.cuda.get_device_properties(0).minor,
+                    target_cc=10 * major + minor,
                     warmup_iters=warmup_iters,
                     profile_iters=profile_iters,
                     debug_mode=verbose,
@@ -744,7 +741,10 @@ class KNGraph:
                 raise AttributeError(
                     "The module does not contain an 'execute_mugraph' function."
                 )
-            best_graph._cached_results = {"output_shapes": best_output_shapes}
+            best_graph._cached_results = {
+                "output_shapes": best_output_shapes,
+                "allocate_outputs": getattr(mod, "allocate_outputs", None),
+            }
             best_graph.backend = "triton"
             if use_graph_dataset:
                 graph_dataset.store(

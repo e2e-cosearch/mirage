@@ -65,6 +65,48 @@ an uncached search/compile/profile/execute cycle, with:
 python -m unittest discover -s tests/python -p test_sm120_cuda.py -v
 ```
 
+## Triton backend on SM120
+
+This checkout was tested on an RTX PRO 6000 Blackwell with Python 3.12,
+CUDA toolkit 13.2, PyTorch 2.12.1+cu132 and Triton 3.7.1. From the root
+of the co-search repository, build the editable package in its own environment.
+The CUDA toolkit and Rust toolchain must be on PATH for the native build.
+
+```bash
+cd related_works/mirage
+uv venv --seed --python 3.12 venv
+source venv/bin/activate
+export PATH="/usr/local/cuda/bin:/usr/lib/rust-1.91/bin:$PATH"
+python -m pip install 'torch==2.12.1+cu132' --index-url https://download.pytorch.org/whl/cu132
+python -m pip install 'cmake>=3.24,<4' 'setuptools<82' wheel -r requirements.txt
+CUDAARCHS=120 PYO3_PYTHON="$VIRTUAL_ENV/bin/python" python -m pip install --no-build-isolation --no-deps -e .
+python -m pip check
+```
+
+PyTorch selects the matching Triton compiler. Ordinary kernel-graph matmul
+uses the bundled Triton 3.1.0 `ops.matmul` kernel and performance model.
+The original tuner prunes 418 configurations and benchmarks up to ten for a
+given matrix shape. These include split-K and different warp and pipeline-stage
+counts. FP32 inputs use the active compiler's default dot precision.
+[Upstream matmul](https://github.com/triton-lang/triton/blob/v3.1.0/python/triton/ops/matmul.py)
+and [performance model](https://github.com/triton-lang/triton/blob/v3.1.0/python/triton/ops/matmul_perf_model.py).
+
+The upstream operation takes two matrices. For Mirage batched graphs, the
+launcher schedules the same tiles across the leading dimensions and includes
+the batch shape in the tuning key. Generated threadblock matmuls use the tiles
+specified by their Mirage graph and cast both operands to FP32 before `tl.dot`,
+as in the original Mirage emitter. Padding for `tl.dot` is local to the
+instruction, so a logical extent of one still broadcasts in subsequent ops.
+Kernel-graph pointwise ops use 128 lanes per program. Kernel-graph sum uses
+one program per output element and reduces in chunks of up to 1024 lanes.
+The following tests cover code generation,
+autotuning, numerical correctness and the public search/profile/execute API.
+
+```bash
+python -m pip install pytest
+python -m pytest -q tests/python/test_triton_backend.py
+```
+
 ## Build Standalone C++ library
 If you want to build standalone c++ library, you can follow the steps below.
 Given that MIRAGE_ROOT points to top-level mirage project folder.

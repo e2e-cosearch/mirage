@@ -418,7 +418,7 @@ cdef extern from "mirage/triton_transpiler/transpile.h" namespace "mirage::trito
         string code
         vector[vector[int]] output_shapes
     cdef TritonTranspileResult transpile(const CppKNGraph *graph,
-                                         const TritonTranspilerConfig config)
+                                         const TritonTranspilerConfig config) except +
 
 cdef extern from "mirage/kernel/device_memory_manager.h" namespace "mirage::kernel":
     cdef int cython_set_gpu_device_id(int gpu_id)
