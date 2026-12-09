@@ -488,6 +488,8 @@ void KernelGraphGenerator::preprocess(kernel::Graph const &computation_graph) {
     if (op->op_type == type::KNOperatorType::KN_OUTPUT_OP) {
       computation_graph_output_exprs.push_back(
           computation_graph_exprs.at(op->input_tensors[0].guid));
+      computation_graph_output_strides.push_back(
+          static_cast<kernel::KNOutputOp const *>(op)->output_strides);
     }
   }
 
@@ -530,7 +532,12 @@ bool KernelGraphGenerator::verify(kernel::Graph &g) {
     ++num_total_random_tests;
     auto mark_outputs = [&](OutputMatch const &match) {
       for (size_t i = 0; i < outputs.size(); ++i) {
-        g.mark_output(outputs[match[i]]);
+        auto const &strides = computation_graph_output_strides.at(i);
+        if (strides.empty()) {
+          g.mark_output(outputs[match[i]]);
+        } else {
+          g.mark_output(outputs[match[i]], strides);
+        }
       }
     };
 

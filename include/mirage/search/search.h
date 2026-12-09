@@ -40,6 +40,7 @@ private:
   // Computation graph-related fields
   std::vector<std::shared_ptr<AbstractExpr const>>
       computation_graph_output_exprs;
+  std::vector<std::vector<size_t>> computation_graph_output_strides;
   std::vector<std::tuple<std::vector<int>,
                          type::DataType,
                          layout::DmemLayout,

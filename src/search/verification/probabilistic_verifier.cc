@@ -62,7 +62,8 @@ OutputMatch ProbabilisticVerifier::verify(kernel::Graph const &graph) {
       return true;
     };
 
-    OutputMatch match(fingerprints.size());
+    // Keep the verified permutation for mark_outputs(). A local match here
+    // shadowed the returned value and silently restored identity ordering.
     do {
       if (verify_with_match(match)) {
         assert(match.is_valid());
